@@ -1,0 +1,30 @@
+#!/bin/zsh
+app=/Applications/Antigravity.app
+base="$HOME/Library/Application Support/HanDock/base"
+resources="${0:A:h:h}/Resources"
+fail() {
+  /usr/bin/osascript -e 'on run argv' -e 'display alert "Antigravity 中文启动" message (item 1 of argv)' -e 'end run' "$1"
+  exit 1
+}
+[[ -d "$app" ]] || fail '请先将 Google Antigravity 安装到「应用程序」。'
+[[ -f "$base/src/macos-launch.js" ]] || fail '请按 README 准备社区汉化包。'
+if /bin/ps -ax -o comm= | /usr/bin/grep -Fxq "$app/Contents/MacOS/Antigravity"; then
+  fail '请先保存工作并正常退出已打开的 Antigravity，再点「Antigravity 中文启动」。'
+fi
+node=""
+build_node=""
+[[ ! -r "$resources/node-path" ]] || IFS= read -r build_node < "$resources/node-path"
+for candidate in "$build_node" /opt/homebrew/bin/node /usr/local/bin/node "${commands[node]}"; do
+  if [[ -f "$candidate" && -x "$candidate" ]]; then
+    node="$candidate"
+    break
+  fi
+done
+[[ -n "$node" ]] || fail '需要 Node.js 18.18 或更高版本。请参阅 README。'
+selected=$(/usr/bin/python3 "$resources/select-package.py") || selected="$base"
+coproc "$node" "$resources/session.cjs" "${selected:-$base}" "$base" "$app"
+if ! read -r -p status_line || [[ "$status_line" != READY ]]; then
+  fail '无法启动中文界面，请检查 Google 原版签名、Node.js 版本和汉化包。'
+fi
+exec 3<&p 4>&p
+exec "$app/Contents/MacOS/Antigravity" --remote-debugging-pipe
