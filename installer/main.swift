@@ -48,13 +48,18 @@ func install(useLocal: Bool, progress: (String) -> Void) throws {
     }
 }
 
+if CommandLine.arguments.dropFirst().first == "--update-launcher" {
+    do {exit(try locked {try updateLauncher()} ? 0 : 1)}
+    catch {FileHandle.standardError.write(Data(error.localizedDescription.utf8));exit(1)}
+}
+
 if CommandLine.arguments.dropFirst().first == "--session-paths" {
     do {
         let v = try clientVersion()
         guard files.isExecutableFile(atPath: runtime.path) else {throw InstallError("运行环境缺失，请重新运行图形安装器。")}
         let pack: URL
         do {pack = try locked {try selectPackage(v)}}
-        catch {guard let previous = previousPackage() else {throw error};pack = previous}
+        catch {guard let previous = complete(v) ?? previousPackage() else {throw error};pack = previous}
         print(runtime.path);print(pack.path)
     } catch {FileHandle.standardError.write(Data(error.localizedDescription.utf8));exit(1)}
     exit(0)

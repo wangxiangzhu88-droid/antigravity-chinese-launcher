@@ -157,12 +157,17 @@ func previousPackage() -> URL? {
 func selectPackage(_ version: String) throws -> URL {
     try files.createDirectory(at: packages, withIntermediateDirectories: true)
     let dest = packages.appendingPathComponent(version)
-    if complete(version) == nil {
+    do {
         let r = try findRelease(version)
         let url = "https://github.com/"+repo+"/releases/download/"+r.tag_name+"/default.zip"
         guard let a = r.assets.first(where: {$0.name == "default.zip" && $0.browser_download_url == url}),
               let digest = a.digest, digest.range(of: #"^sha256:[a-fA-F0-9]{64}$"#, options: .regularExpression) != nil
         else { throw InstallError("该发布缺少可验证的 default.zip。") }
+        let receipt = ".asset-sha256"
+        if complete(version) != nil, (try? String(contentsOf: dest.appendingPathComponent(receipt), encoding: .utf8)) == digest {
+            try Data(version.utf8).write(to: currentFile, options: .atomic)
+            return dest
+        }
         try withTemp(in: packages) { tmp in
             let zip = tmp.appendingPathComponent("default.zip")
             try download(url, sha: String(digest.dropFirst(7)), output: zip, limit: 64*1024*1024)
@@ -176,9 +181,60 @@ func selectPackage(_ version: String) throws -> URL {
             guard js.range(of: pattern, options: .regularExpression) != nil && js.contains("--launch-signed") else {
                 throw InstallError("汉化包声明的版本与客户端不匹配。")
             }
-            try files.moveItem(at: stage, to: dest)
+            try Data(digest.utf8).write(to: stage.appendingPathComponent(receipt))
+            if files.fileExists(atPath: dest.path) {
+                guard renamex_np(stage.path, dest.path, UInt32(RENAME_SWAP)) == 0 else {throw InstallError("汉化包替换失败。")}
+            } else {try files.moveItem(at: stage, to: dest)}
         }
     }
     try Data(version.utf8).write(to: currentFile, options: .atomic)
     return dest
+}
+
+let launcherRepo = "wangxiangzhu88-droid/antigravity-chinese-launcher"
+let launcherAsset = "Antigravity-Chinese-Launcher-macOS.dmg"
+
+func bundleVersion(_ app: URL) throws -> String {
+    let data = try Data(contentsOf: app.appendingPathComponent("Contents/Info.plist"))
+    guard let info = try PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any],
+          info["CFBundleIdentifier"] as? String == "community.handock.launcher",
+          let version = info["CFBundleShortVersionString"] as? String, validVersion(version)
+    else {throw InstallError("启动器标识或版本无效。")}
+    return version
+}
+
+func updateLauncher() throws -> Bool {
+    let current = try bundleVersion(installed)
+    let metadata = try fetch("https://api.github.com/repos/"+launcherRepo+"/releases/latest", timeout: 5, maxBytes: 1024*1024)
+    let release = try JSONDecoder().decode(Release.self, from: metadata)
+    let version = String(release.tag_name.dropFirst())
+    guard !release.draft, !release.prerelease, release.tag_name == "v"+version, validVersion(version),
+          current.compare(version, options: .numeric) == .orderedAscending else {return false}
+    let url = "https://github.com/"+launcherRepo+"/releases/download/"+release.tag_name+"/"+launcherAsset
+    guard let asset = release.assets.first(where: {$0.name == launcherAsset && $0.browser_download_url == url}),
+          let digest = asset.digest, digest.range(of: #"^sha256:[a-fA-F0-9]{64}$"#, options: .regularExpression) != nil
+    else {throw InstallError("新版启动器缺少校验信息。")}
+    try withTemp(in: installed.deletingLastPathComponent()) { tmp in
+        let image = tmp.appendingPathComponent("update.dmg")
+        try download(url, sha: String(digest.dropFirst(7)), output: image, limit: 64*1024*1024)
+        try applyLauncherImage(image, version: version, destination: installed, temporary: tmp)
+    }
+    return true
+}
+
+func applyLauncherImage(_ image: URL, version: String, destination: URL, temporary: URL) throws {
+    let mount = temporary.appendingPathComponent("volume")
+    try run("/usr/bin/hdiutil", ["attach","-readonly","-nobrowse","-mountpoint",mount.path,image.path])
+    defer {try? run("/usr/bin/hdiutil", ["detach", mount.path])}
+    let installer = mount.appendingPathComponent("安装 Antigravity 中文启动.app")
+    try run("/usr/bin/codesign", ["--verify","--strict",installer.path])
+    let template = installer.appendingPathComponent("Contents/Resources/LauncherTemplate")
+    guard try bundleVersion(template) == version else {throw InstallError("安装包版本与发布标签不符。")}
+    let stage = temporary.appendingPathComponent(appName+".app")
+    try files.copyItem(at: template, to: stage)
+    let icon = "Contents/Resources/HanDock.icns"
+    try Data(contentsOf: destination.appendingPathComponent(icon)).write(to:stage.appendingPathComponent(icon), options:.atomic)
+    try run("/usr/bin/codesign", ["--force","--sign","-",stage.path])
+    try run("/usr/bin/codesign", ["--verify","--strict",stage.path])
+    guard renamex_np(stage.path, destination.path, UInt32(RENAME_SWAP)) == 0 else {throw InstallError("启动器更新失败。")}
 }

@@ -8,6 +8,9 @@ fail() {
 if /bin/ps -ax -o comm= | /usr/bin/grep -Fxq "$app/Contents/MacOS/Antigravity"; then
   fail '请先保存工作并正常退出已打开的 Antigravity，再打开中文版。'
 fi
+if "$resources/PackageHelper" --update-launcher; then
+  exec "${0:A}"
+fi
 paths=$("$resources/PackageHelper" --session-paths) || fail '未能准备运行环境或汉化包，请重新运行图形安装器。'
 entries=("${(@f)paths}")
 (( ${#entries} == 2 )) || fail '未找到汉化包，请重新运行图形安装器。'
